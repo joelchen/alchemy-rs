@@ -1,0 +1,28 @@
+[package]
+name = "alchemy-driver"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+alchemy-proto.workspace = true
+alchemy-registry.workspace = true
+alchemy-supervisor.workspace = true
+async-trait.workspace = true
+flate2.workspace = true
+futures.workspace = true
+hex.workspace = true
+ipnet.workspace = true
+parking_lot.workspace = true
+rand.workspace = true
+sha2.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tonic.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true

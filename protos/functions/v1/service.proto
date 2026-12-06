@@ -1,0 +1,68 @@
+syntax = "proto3";
+
+package functions.v1;
+
+import "functions/v1/functions.proto";
+import "functions/v1/host.proto";
+import "functions/v1/invocations.proto";
+import "functions/v1/templates.proto";
+import "functions/v1/version.proto";
+
+// FunctionsService is the control plane for typed, image-based functions:
+// it registers functions and their versions, and runs them in microVMs.
+service FunctionsService {
+  // Functions; the stable handle callers invoke.
+  rpc CreateFunction(CreateFunctionRequest) returns (CreateFunctionResponse);
+  rpc UpdateFunction(UpdateFunctionRequest) returns (UpdateFunctionResponse);
+  rpc GetFunction(GetFunctionRequest) returns (GetFunctionResponse);
+  rpc ListFunctions(ListFunctionsRequest) returns (ListFunctionsResponse);
+  rpc DeleteFunction(DeleteFunctionRequest) returns (DeleteFunctionResponse);
+
+  // Function versions; immutable image + contract + resources. Builds are
+  // asynchronous: poll GetFunctionVersion until status leaves BUILDING.
+  rpc CreateFunctionVersion(CreateFunctionVersionRequest) returns (CreateFunctionVersionResponse);
+  rpc GetFunctionVersion(GetFunctionVersionRequest) returns (GetFunctionVersionResponse);
+  rpc ListFunctionVersions(ListFunctionVersionsRequest) returns (ListFunctionVersionsResponse);
+
+  // Runtimes a function can be built from source on, with a starter handler
+  // for each, and the limits a source is held to.
+  rpc ListRuntimes(ListRuntimesRequest) returns (ListRuntimesResponse);
+
+  // Templates a function can be built from, each with a handler and a sample
+  // contract per contract kind.
+  rpc ListTemplates(ListTemplatesRequest) returns (ListTemplatesResponse);
+
+  // The build the server runs.
+  rpc GetVersion(GetVersionRequest) returns (GetVersionResponse);
+
+  // Invocation; validate input, run one version against it, validate output.
+  // An RPC error means the function did not produce a result: the request was
+  // rejected (unknown function, input violates the contract, no capacity) or
+  // the platform failed. Input violations are INVALID_ARGUMENT with one
+  // ContractViolation error detail each. If the function ran, the RPC
+  // succeeds and the response carries its output or a FunctionError. A
+  // function that raised, crashed or timed out, or a platform that could
+  // not run it, runs again up to the call's or the function's retries, with
+  // exponential backoff, while the call's deadline leaves room. An input
+  // that violates the contract never runs again.
+  rpc Invoke(InvokeRequest) returns (InvokeResponse);
+  // InvokeAsync queues the invocation and returns its id without waiting.
+  // The output is dropped. It retries as Invoke does. An idempotency_key
+  // seen within the window returns the invocation it queued.
+  rpc InvokeAsync(InvokeAsyncRequest) returns (InvokeAsyncResponse);
+
+  // Invocations; the persisted record of every Invoke, newest first.
+  rpc GetInvocation(GetInvocationRequest) returns (GetInvocationResponse);
+  rpc ListInvocations(ListInvocationsRequest) returns (ListInvocationsResponse);
+
+  // Logs; an invocation's stderr, live while it runs and kept after.
+  rpc GetInvocationLogs(GetInvocationLogsRequest) returns (stream GetInvocationLogsResponse);
+
+  // Live view; server-streams invocation transitions with optional replay.
+  rpc TailInvocations(TailInvocationsRequest) returns (stream TailInvocationsResponse);
+
+  // Host; what the hosts are running right now.
+  rpc ListInstances(ListInstancesRequest) returns (ListInstancesResponse);
+  rpc ListHosts(ListHostsRequest) returns (ListHostsResponse);
+  rpc GetHost(GetHostRequest) returns (GetHostResponse);
+}

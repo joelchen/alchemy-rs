@@ -1,0 +1,16 @@
+[package]
+name = "alchemy-logs"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+alchemy-artifact.workspace = true
+chrono.workspace = true
+flate2.workspace = true
+parking_lot.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+
+[lints]
+workspace = true

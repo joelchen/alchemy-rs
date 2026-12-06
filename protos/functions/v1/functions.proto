@@ -1,0 +1,262 @@
+syntax = "proto3";
+
+package functions.v1;
+
+import "functions/v1/common.proto";
+import "functions/v1/pagination.proto";
+
+// FunctionVersionStatus is the lifecycle of the build that turns a spec into
+// something bootable.
+enum FunctionVersionStatus {
+  FUNCTION_VERSION_STATUS_UNSPECIFIED = 0;
+  // BUILDING: the image is being pulled, converted to a root filesystem and
+  // (when snapshots are enabled) booted and snapshotted.
+  FUNCTION_VERSION_STATUS_BUILDING = 1;
+  FUNCTION_VERSION_STATUS_READY = 2;
+  // FAILED is terminal; status_message carries the build error.
+  FUNCTION_VERSION_STATUS_FAILED = 3;
+}
+
+// FunctionSpec is everything needed to build and run one version.
+message FunctionSpec {
+  // image is an OCI reference, e.g. ghcr.io/galaxy-io/enrich-company:1.4.0.
+  // With source set it is the runtime the files land on, such as
+  // ghcr.io/galaxy-io/alchemy/runtime/python:3.13.
+  string image = 1;
+  // command is the process to run, as an argv. Empty means the image's own
+  // Entrypoint + Cmd.
+  repeated string command = 2;
+  // env is added on top of the image's Env. Not for secrets: the values are
+  // part of the version and visible wherever it is.
+  map<string, string> env = 3;
+  // secrets names the tenant's secrets the function receives in its
+  // environment, variable name to secret name. The values are fetched by
+  // the host at invocation and never stored with the version.
+  map<string, string> secrets = 4;
+  InvocationProtocol protocol = 5;
+  Contract contract = 6;
+  // source makes the version a function built from source: files extracted
+  // over image under /app, where the runtime images look for the handler.
+  Source source = 9;
+}
+
+// Source is the files of a function built from source. A request carries
+// their content; the server keeps them as an archive in the artifacts bucket
+// and the version's spec names the archive and lists the files, with their
+// content again on GetFunctionVersion. A spec that names an archive and
+// carries no content, such as a version's own spec sent back to build it
+// again, reuses the archive.
+message Source {
+  repeated SourceFile files = 1;
+  SourceLayer layer = 2;
+}
+
+message SourceFile {
+  // path is relative to /app, e.g. handler.py.
+  string path = 1;
+  bytes content = 2;
+  // size is the content's length, set by the server.
+  int64 size = 3;
+}
+
+// SourceLayer is the archive of a Source's files in the artifacts bucket.
+message SourceLayer {
+  string key = 1;
+  // sha256 is the archive's content digest, in hex.
+  string sha256 = 2;
+}
+
+// Runtime is an image a function built from source lands on, with what a
+// client needs to offer it: the handler the image runs and a starter for it.
+message Runtime {
+  // id names the runtime in a request, e.g. python.
+  string id = 1;
+  // label is the runtime's name for people, e.g. Python 3.13.
+  string label = 2;
+  // image is the reference a source spec sets as spec.image.
+  string image = 3;
+  // handler_path is the file under /app the image runs, e.g. handler.py.
+  string handler_path = 4;
+  string dark_icon_url = 5;
+  string light_icon_url = 6;
+  RuntimeStarters starters = 7;
+}
+
+// RuntimeStarters are handlers that read one input and write one output, per
+// contract kind, for a function to start from.
+message RuntimeStarters {
+  string json_schema = 1;
+  string arrow = 2;
+}
+
+// SourceLimits bound a Source.
+message SourceLimits {
+  int32 max_files = 1;
+  int64 max_bytes = 2;
+}
+
+message ListRuntimesRequest {}
+
+message ListRuntimesResponse {
+  repeated Runtime runtimes = 1;
+  SourceLimits limits = 2;
+}
+
+// FunctionVersion is an immutable, buildable version of a function. The
+// contract is part of the version, so it never changes underneath a caller
+// that pins one. version increases monotonically per function. Lifecycle
+// stamps are epoch millis; 0 means unset.
+message FunctionVersion {
+  string id = 1;
+  int64 version = 2;
+  int64 created_at = 3;
+  FunctionSpec spec = 4;
+  FunctionVersionStatus status = 5;
+  string status_message = 6;
+  // image_digest is the content digest (sha256:...) spec.image resolved to at
+  // build time. The version always runs this digest, even if the tag moves.
+  string image_digest = 7;
+  int64 build_started_at = 8;
+  int64 build_ended_at = 9;
+  // rootfs_bytes is the size of the built root filesystem image.
+  int64 rootfs_bytes = 10;
+  // build_log is the tail of the build's output, for FAILED versions mostly.
+  string build_log = 11;
+  string created_by_user_id = 12;
+}
+
+// Function is a stable, named handle that callers invoke. It carries no
+// behaviour of its own: current_version is the newest version that reached
+// READY, and is what Invoke runs unless the caller pins a version. Lifecycle
+// stamps are epoch millis; 0 means unset.
+message Function {
+  string tenant_id = 1;
+  string id = 2;
+  string name = 3;
+  string description = 4;
+  FunctionVersion current_version = 5;
+  repeated FunctionVersion versions = 6;
+  int64 created_at = 7;
+  int64 updated_at = 8;
+  string created_by_user_id = 9;
+  string updated_by_user_id = 10;
+  // timeout_ms bounds a single invocation's run time, measured from the
+  // moment input is handed to the function, whichever version runs.
+  int64 timeout_ms = 11;
+  // max_concurrency is how many invocations of the function may run at once
+  // across every host. Invocations past it wait in the queue. 0 means no
+  // limit.
+  int32 max_concurrency = 12;
+  // resources size the microVM every invocation of any version runs in. A
+  // change applies to the next invocation; each host snapshots the function
+  // again at the new size the first time it runs it.
+  Resources resources = 13;
+  // retries is how many more times an invocation runs after its function
+  // raised, crashed or timed out, or the platform could not run it, with
+  // exponential backoff between attempts. A call may set its own.
+  int32 retries = 14;
+  // network is what the microVM can reach. A change applies to the next
+  // invocation, as resources do.
+  Network network = 15;
+}
+
+// CreateFunction creates the function and version 1 from spec. It returns as
+// soon as the version is accepted, in BUILDING.
+message CreateFunctionRequest {
+  string name = 1;
+  string description = 2;
+  FunctionSpec spec = 3;
+  // secret_values are secrets to create for this version, variable name to
+  // value. Each is stored under the tenant as a new secret of its own, so a
+  // later version never changes what this one reads, and named in
+  // spec.secrets.
+  map<string, string> secret_values = 4;
+  // timeout_ms, max_concurrency and resources are as on Function. Zero
+  // values take the server defaults.
+  int64 timeout_ms = 5;
+  int32 max_concurrency = 6;
+  Resources resources = 7;
+  // retries is as on Function. Unset takes the default of 2.
+  optional int32 retries = 8;
+  Network network = 9;
+}
+
+message CreateFunctionResponse {
+  Function function = 1;
+  FunctionVersion version = 2;
+}
+
+// UpdateFunction changes a function's settings. They apply to the next
+// invocation of any version. timeout_ms, max_concurrency, resources,
+// retries and network change only when set.
+message UpdateFunctionRequest {
+  string function_id = 1;
+  string name = 2;
+  string description = 3;
+  optional int64 timeout_ms = 4;
+  optional int32 max_concurrency = 5;
+  Resources resources = 6;
+  optional int32 retries = 7;
+  optional Network network = 8;
+}
+
+message UpdateFunctionResponse {
+  Function function = 1;
+}
+
+message GetFunctionRequest {
+  string id = 1;
+  bool include_versions = 2;
+}
+
+message GetFunctionResponse {
+  Function function = 1;
+}
+
+message ListFunctionsRequest {
+  PaginationRequest pagination = 1;
+  string search = 2;
+}
+
+message ListFunctionsResponse {
+  repeated Function functions = 1;
+  PaginationResponse pagination = 2;
+}
+
+message DeleteFunctionRequest {
+  string id = 1;
+}
+
+message DeleteFunctionResponse {}
+
+// CreateFunctionVersion adds a new immutable version. It becomes the
+// function's current_version when it reaches READY.
+message CreateFunctionVersionRequest {
+  string function_id = 1;
+  FunctionSpec spec = 2;
+  // secret_values are as in CreateFunctionRequest.
+  map<string, string> secret_values = 3;
+}
+
+message CreateFunctionVersionResponse {
+  FunctionVersion version = 1;
+}
+
+message GetFunctionVersionRequest {
+  string function_id = 1;
+  int64 version = 2;
+}
+
+message GetFunctionVersionResponse {
+  FunctionVersion version = 1;
+}
+
+message ListFunctionVersionsRequest {
+  string function_id = 1;
+  PaginationRequest pagination = 2;
+}
+
+message ListFunctionVersionsResponse {
+  repeated FunctionVersion versions = 1;
+  PaginationResponse pagination = 2;
+}

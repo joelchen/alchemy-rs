@@ -1,0 +1,59 @@
+[package]
+name = "alchemy-server"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "alchemy-server"
+path = "src/bin/alchemy-server.rs"
+
+[dependencies]
+alchemy-artifact.workspace = true
+alchemy-bus.workspace = true
+alchemy-contract.workspace = true
+alchemy-datastore.workspace = true
+alchemy-logs.workspace = true
+alchemy-proto.workspace = true
+alchemy-runtimes.workspace = true
+alchemy-templates.workspace = true
+modules-identity.workspace = true
+modules-secret.workspace = true
+anyhow.workspace = true
+async-trait.workspace = true
+axum.workspace = true
+base64.workspace = true
+bytes.workspace = true
+chrono.workspace = true
+clap.workspace = true
+dashmap.workspace = true
+futures.workspace = true
+hex.workspace = true
+http.workspace = true
+mime.workspace = true
+parking_lot.workspace = true
+prost.workspace = true
+rand.workspace = true
+regex.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tokio-stream.workspace = true
+tokio-tar.workspace = true
+tonic.workspace = true
+tower.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+url.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+alchemy-driver.workspace = true
+alchemy-host.workspace = true
+tempfile.workspace = true
+
+[lints]
+workspace = true

@@ -1,0 +1,21 @@
+[package]
+name = "alchemy-templates"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+alchemy-proto.workspace = true
+arrow-ipc.workspace = true
+arrow-schema.workspace = true
+pbjson-types.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+alchemy-contract.workspace = true
+alchemy-runtimes.workspace = true
+
+[lints]
+workspace = true

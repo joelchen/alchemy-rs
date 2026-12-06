@@ -1,0 +1,37 @@
+[package]
+name = "alchemy-cli"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "alchemy"
+path = "src/bin/alchemy.rs"
+
+[dependencies]
+alchemy-proto.workspace = true
+anyhow.workspace = true
+chrono.workspace = true
+clap.workspace = true
+regex.workspace = true
+reqwest.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+serde_yaml.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+url.workspace = true
+
+[dev-dependencies]
+alchemy-bus.workspace = true
+alchemy-datastore.workspace = true
+alchemy-driver.workspace = true
+alchemy-host.workspace = true
+alchemy-logs.workspace = true
+alchemy-server.workspace = true
+axum.workspace = true
+tempfile.workspace = true
+
+[lints]
+workspace = true

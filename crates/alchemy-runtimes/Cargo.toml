@@ -1,0 +1,11 @@
+[package]
+name = "alchemy-runtimes"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+alchemy-proto.workspace = true
+
+[lints]
+workspace = true

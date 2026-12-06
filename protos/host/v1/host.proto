@@ -1,0 +1,350 @@
+syntax = "proto3";
+
+package host.v1;
+
+import "functions/v1/common.proto";
+import "functions/v1/functions.proto";
+import "functions/v1/host.proto";
+import "functions/v1/invocations.proto";
+
+// host.v1 is the contract between the servers and the hosts, and between
+// servers. It rides on NATS rather than a Connect service. Hosts keep no
+// state the servers rely on beyond what their heartbeats last said, and
+// the servers keep no state about hosts beyond those heartbeats.
+//
+//   invoke.<tenant>.<function>   publish, JetStream: an InvokeRequest, kept
+//                                until a host has run it; every host pulls
+//                                from one shared consumer
+//   host.<name>.build            request/reply: that host builds, replies
+//                                with the Artifact
+//   host.<name>.compile          request/reply: that host compiles a
+//                                source, replies with the compiled Layer
+//   host.<name>.heartbeat        publish: a Heartbeat, periodically
+//   host.describe                request, scatter/gather: every host replies
+//                                with its Host
+//   host.instances               request, scatter/gather: every host replies
+//                                with its instances
+//   server.<name>.state          publish: InvocationEvent, from a host to
+//                                the server whose invocation moved
+//   server.<name>.result         publish: InvokeResult, from the host that
+//                                ran an invocation to the server waiting on it
+//   server.<name>.heartbeat      publish: a ServerHeartbeat, periodically
+//   server.invocations           request, scatter/gather: every server
+//                                replies with the invocations it holds
+//   invocation.<function_id>     publish: an Invocation each time a server
+//                                sees it change, for live streams
+//   invocations.host, .server    publish, JetStream: InvocationRecords,
+//                                kept until a server has written them
+//
+// Hosts pull. A server publishes every invocation to the invoke stream and
+// waits for its result; a host keeps one fetch waiting per free slot, so the
+// first host with room takes the next invocation, whatever its function, and
+// builds the artifact first when it lacks it. A function's max_concurrency
+// is a set of leases in a key-value bucket that a host takes before it runs
+// one of the function's invocations, and gives back after. The limit itself
+// is kept beside the leases, so a change applies to invocations already
+// queued.
+//
+// Invocations are not written as they run. The host that took one publishes
+// its record when it ends; the server publishes a record only when no host
+// took it, or the caller went away, and that record wins. Servers share one
+// consumer that writes records to the database in batches.
+//
+// Payloads are protobuf-encoded messages from this file. Request/reply
+// errors are an Error message in the reply, never a NATS-level error.
+
+// Artifact is everything a host needs to run an invocation, resolved at
+// build time so the spec is never consulted again. The server stores it on
+// the version and sends it back verbatim with every invoke.
+//
+// id keys instances and the invoke subject: it hashes everything that makes
+// two instances interchangeable, including the tenant, so two functions with
+// the same image but different env never share a warm instance. The contract
+// is not in it: an instance can run any input. The drive cache is keyed by
+// the image digest for the root filesystem and by the layers' digests for
+// the layer drive, since those are content-addressed.
+message Artifact {
+  string id = 1;
+  string tenant_id = 2;
+  string image = 3;
+  // digest is what image resolved to at build time; the artifact always runs
+  // this digest even if the tag moves.
+  string digest = 4;
+  int64 rootfs_bytes = 5;
+  repeated string argv = 6;
+  map<string, string> env = 7;
+  string working_dir = 8;
+  functions.v1.InvocationProtocol protocol = 9;
+  uint32 vcpus = 10;
+  uint32 memory_mib = 11;
+  // layers were extracted over the image, in order.
+  repeated Layer layers = 12;
+  // contract is what the host checks every input and output against.
+  functions.v1.Contract contract = 13;
+  // function_id and version are what the artifact was last built for. The
+  // host ranks a function's artifacts by version when it evicts old ones.
+  string function_id = 14;
+  int64 version = 15;
+  // secrets names the tenant's secrets the function receives, variable
+  // name to secret name. The host fetches the values from a server.
+  map<string, string> secrets = 16;
+  functions.v1.Network network = 17;
+}
+
+// SecretsRequest asks a server for the values of a function's secrets, for
+// a host the function is placed on.
+// SecretsRequest asks for the values of secrets a version names in
+// spec.secrets. Names the version does not name are refused.
+message SecretsRequest {
+  string host = 1;
+  string tenant_id = 2;
+  string function_id = 3;
+  int64 version = 4;
+  repeated string names = 5;
+}
+
+message SecretsResponse {
+  // values are by secret name.
+  map<string, string> values = 1;
+  Error error = 2;
+}
+
+// SecretsInvalidate tells every host to drop its cached values for these
+// secret names, so a rotated value is refetched on the next invocation
+// instead of waiting out the refresh interval.
+message SecretsInvalidate {
+  string tenant_id = 1;
+  repeated string names = 2;
+}
+
+// Layer is a tar archive, plain or gzipped, in the artifacts bucket that a
+// build extracts over its image. It is how files that are not in the image,
+// such as a function built from source, reach the root filesystem.
+message Layer {
+  // key is the archive's key in the artifacts bucket.
+  string key = 1;
+  // sha256 is the archive's content digest, in hex. The build checks it, and
+  // it keys the layer drive the guest lays over its root filesystem.
+  string sha256 = 2;
+}
+
+// Error is a reply that carries no result. code uses Connect's names so the
+// server can map it onto its own status without a table.
+message Error {
+  string code = 1;
+  string message = 2;
+}
+
+message BuildRequest {
+  string tenant_id = 1;
+  functions.v1.FunctionSpec spec = 2;
+  // layers are extracted over spec.image, in order.
+  repeated Layer layers = 3;
+  string function_id = 4;
+  int64 version = 5;
+  // resources size the microVM the artifact is snapshotted at, and runs in.
+  functions.v1.Resources resources = 6;
+  functions.v1.Network network = 7;
+}
+
+message BuildResponse {
+  oneof result {
+    Artifact artifact = 1;
+    Error error = 2;
+  }
+  // build_log is the tail of the build's output.
+  string build_log = 3;
+}
+
+// CompileRequest turns a source into the layer a version runs: image boots
+// once with source under /app and writes a tar of the compiled files to
+// stdout. The host keeps the tar in the artifacts bucket under the build
+// image's digest and the source's, and reuses it when it is already there.
+message CompileRequest {
+  string tenant_id = 1;
+  // image is the build image, e.g. .../runtime/go:1.27-build.
+  string image = 2;
+  Layer source = 3;
+  int64 timeout_ms = 4;
+  uint32 vcpus = 5;
+  uint32 memory_mib = 6;
+}
+
+message CompileResponse {
+  oneof result {
+    Layer layer = 1;
+    Error error = 2;
+  }
+  // build_log is the tail of the compiler's output.
+  string build_log = 3;
+}
+
+// InvokeRequest runs one input through an instance of artifact. The host
+// checks the input against the artifact's contract before it takes a slot,
+// and the output after the run. It decides how the instance is obtained.
+message InvokeRequest {
+  // invocation is the accepted invocation as the server knows it: its id,
+  // function, version and when it was created. The host completes it into
+  // the record it publishes when the invocation ends.
+  functions.v1.Invocation invocation = 1;
+  Artifact artifact = 2;
+  bytes input = 3;
+  int64 timeout_ms = 4;
+  // log_key is where the host uploads the invocation's log in the log bucket.
+  // The server owns the layout, so it can find the log again.
+  string log_key = 5;
+  // state_subject is where the host publishes InvocationEvents for this
+  // invocation: the requesting server's own subject.
+  string state_subject = 6;
+  // max_output_bytes bounds the function's output; past it the output is
+  // invalid.
+  int64 max_output_bytes = 7;
+  // output_key, when set, is where the host keeps the checked output in the
+  // bucket, so a server can replay it for a retried call.
+  string output_key = 8;
+  // deadline_ms is when the caller stops waiting, in Unix milliseconds. A
+  // host that takes the invocation later acknowledges it without running it.
+  int64 deadline_ms = 9;
+  // reply_subject is where the host publishes the InvokeResult.
+  string reply_subject = 10;
+  // input_object, when set, names the object in the invoke object store that
+  // holds the input, which was too large for the message. input is empty.
+  string input_object = 11;
+  // build is what a host that lacks the artifact builds first.
+  BuildRequest build = 12;
+  // async is set when no server waits for the result, so the host records
+  // how the invocation is doing instead of telling a server.
+  bool async = 13;
+  // A function that raised, crashed or timed out, or a platform failure,
+  // runs the invocation again up to retries, or the function's when unset,
+  // waiting retry_backoff_ms after the first failure, five times longer
+  // after each one since, and at most retry_backoff_max_ms, while the
+  // deadline leaves room for another attempt.
+  int64 retry_backoff_ms = 14;
+  int64 retry_backoff_max_ms = 15;
+  optional int32 retries = 16;
+}
+
+// InvokeResult is how the host that ran an invocation answers the server
+// waiting on it.
+message InvokeResult {
+  string invocation_id = 1;
+  InvokeResponse response = 2;
+  // output_object, when set, names the object in the invoke object store
+  // that holds the output, which was too large for the message. The server
+  // reads it and deletes it.
+  string output_object = 3;
+  // attempts is how many times the function ran for this result.
+  int32 attempts = 4;
+}
+
+// InvokeResponse is returned whenever the host took the input, including
+// when it rejected it or the function failed. output has been checked
+// against the contract. error means the host could not take it (at
+// capacity, boot failed) and carries nothing else.
+message InvokeResponse {
+  oneof result {
+    bytes output = 1;
+    functions.v1.FunctionError function_error = 2;
+    Error error = 3;
+  }
+  string instance_id = 4;
+  functions.v1.StartKind start_kind = 5;
+  int64 acquire_us = 6;
+  int64 run_us = 7;
+}
+
+// InvocationEvent is published as a host moves an invocation along, so the
+// server can show STARTING and RUNNING before the reply arrives.
+message InvocationEvent {
+  string invocation_id = 1;
+  functions.v1.InvocationStatus status = 2;
+  string instance_id = 3;
+  functions.v1.StartKind start_kind = 4;
+  int64 acquire_us = 5;
+  // host is the host that took the invocation from the queue.
+  string host = 6;
+  // attempts is the attempt this event is about. A PENDING event after one
+  // is the attempt failing, with error or platform_error saying why, before
+  // the next.
+  int32 attempts = 7;
+  functions.v1.FunctionError error = 8;
+  string platform_error = 9;
+}
+
+message DescribeRequest {}
+
+message DescribeResponse {
+  functions.v1.Host host = 1;
+}
+
+message ListInstancesRequest {}
+
+message ListInstancesResponse {
+  repeated functions.v1.Instance instances = 1;
+}
+
+// Heartbeat is published by every host on its own subject.
+message Heartbeat {
+  functions.v1.Host host = 1;
+  // artifacts are those the host has built and takes invocations for, with
+  // what it holds of each.
+  repeated ArtifactState artifacts = 2;
+  // running is how many invocations of each function the host is running.
+  repeated FunctionRunning running = 3;
+}
+
+// FunctionRunning is how many invocations of one function a host runs.
+message FunctionRunning {
+  string tenant_id = 1;
+  string function_id = 2;
+  int32 count = 3;
+}
+
+// ArtifactState is what a host holds of one artifact.
+message ArtifactState {
+  string id = 1;
+  // idle is how many warm instances are waiting for an invocation.
+  int32 idle = 2;
+  // busy is how many instances are booting or running one.
+  int32 busy = 3;
+}
+
+// ServerHeartbeat is published by every server on its own subject, so any
+// of them can answer for all of them.
+message ServerHeartbeat {
+  string name = 1;
+}
+
+// ActiveInvocationsRequest asks every server for the invocations it holds.
+message ActiveInvocationsRequest {}
+
+message ActiveInvocationsResponse {
+  // invocations are those in flight on the server, and those that ended
+  // moments ago and may not have been written yet.
+  repeated functions.v1.Invocation invocations = 1;
+}
+
+// InvocationRecords is a batch of ended invocations for the database. Hosts
+// publish one per flush; a server publishes one for an invocation whose
+// outcome it alone knows.
+message InvocationRecords {
+  repeated functions.v1.Invocation invocations = 1;
+}
+
+// FunctionConfig is what hosts read about a function each time they take
+// one of its invocations, so a change applies to invocations already
+// queued.
+message FunctionConfig {
+  // max_concurrency is how many of its invocations may run at once across
+  // every host; 0 means no limit.
+  int32 max_concurrency = 1;
+  functions.v1.Resources resources = 2;
+  // retries is how many more times an invocation runs after a failed
+  // attempt, unless the call set its own.
+  int32 retries = 3;
+  functions.v1.Network network = 4;
+  // updated_at is when the function's row last changed, in unix
+  // microseconds. An older config never replaces a newer one.
+  int64 updated_at = 5;
+}

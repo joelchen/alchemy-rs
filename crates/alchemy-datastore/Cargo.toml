@@ -1,0 +1,22 @@
+[package]
+name = "alchemy-datastore"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+alchemy-proto.workspace = true
+modules-secret.workspace = true
+async-trait.workspace = true
+chrono.workspace = true
+parking_lot.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sqlx.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+uuid.workspace = true
+
+[lints]
+workspace = true
